@@ -2,12 +2,44 @@
   popstar.c
 
   Pop Star
+  Open Source Puzzle Game
 
-  By Bill Kendrick
+  Concept and Coding by Bill Kendrick
   bill@newbreedsoftware.com
   http://www.newbreedsoftware.com/
 
-  June 27, 2006 - June 29, 2006
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program; if not, write to the Free Software
+  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+  (See COPYING-GNU-GPL.txt)
+
+
+  Music by R. Douglas Barbieri
+  doug@dooglio.net
+  http://music.dooglio.net/
+
+  Music is released under the Creative Commons Attribution 3.0 Unported
+  License.  (See COPYING-CC-Attrib30.txt)
+
+
+  San Francisco Photograph by Daniel di Palma
+  EDPalma@bellsouth.net
+  http://commons.wikimedia.org/wiki/Image:Sanfrancisco10182006.jpg
+
+  Licensed under the Creative Commons Attribution ShareAlike 2.5 License.
+  (See COPYING-CC-ShareAlike25.txt)
+
+  June 27, 2006 - September 30, 2007
 */
 
 #include <stdio.h>
@@ -16,24 +48,35 @@
 #include "SDL.h"
 #include "SDL_image.h"
 #include "SDL_mixer.h"
-#include "time.h"
-#include "math.h"
+#include <math.h>
 
-#define WIDTH 640
+
+/* Configuration options; could be useful for platform ports: */
+
+#define WIDTH 640 /* Screen size... */
 #define HEIGHT 480
-#define FPS 20
-#define MAX_STARS 16
-#define POP_TIME 2 * FPS
-#define LEVEL_TEXT_TIME 5 * FPS
+#define FPS 20 /* Frame rate */
+#define MAX_STARS 16 /* Max # of stars on screen */
+#define MAX_BROKENLINES 20 /* Max # of broken lines on screen */
+#define POP_TIME (2 * FPS) /* How long stars take to pop */
+#define LEVEL_TEXT_TIME (5 * FPS) /* How long between levels */
+#define TRANSITION_THICKNESS 16 /* How many steps in level bkgd transition */
 
 #define MAX_X_SPEED (star_width >> 2)
 #define MAX_Y_SPEED (star_height >> 2)
+
+#define BROKENLINE_LIFE 20  /* How many frames broken lines last */
+#define BROKENLINE_SPEED 40  /* How fast broken lines can move */
+#define BROKENLINE_SPEED_X2 (BROKENLINE_SPEED << 1)
+
 
 /* Image data: */
 
 enum {
   IMG_TITLE,
-  IMG_BKGD,
+  IMG_BKGD1,
+  IMG_BKGD2,
+#define IMG_BKGD_max IMG_BKGD2
   IMG_STARS,
   IMG_CURSOR,
   IMG_BONUS,
@@ -43,17 +86,65 @@ enum {
   NUM_IMAGES
 };
 
+#define NUM_BKGD_IMGS ((IMG_BKGD_max - IMG_BKGD1) + 1)
+
 #define IMG_PREFIX DATA_PREFIX "images/"
 
 char * img_names[NUM_IMAGES] = {
   IMG_PREFIX "title.png",
-  IMG_PREFIX "bkgd.png",
+  IMG_PREFIX "bkgd1.png",
+  IMG_PREFIX "bkgd2.png",
   IMG_PREFIX "stars.png",
   IMG_PREFIX "cursor.png",
   IMG_PREFIX "bonus.png",
   IMG_PREFIX "complete.png",
   IMG_PREFIX "incomplete.png",
   IMG_PREFIX "gameover.png"
+};
+
+/* Music data: */
+
+enum {
+  MUSIC_TITLE,
+  MUSIC_GAME1,
+  MUSIC_GAME2,
+#define MUSIC_GAME_max MUSIC_GAME2
+  MUSIC_END,
+  NUM_MUSICS
+};
+
+#define NUM_GAME_MUSICS ((MUSIC_GAME_max - MUSIC_GAME1) + 1)
+
+#define MUSIC_PREFIX DATA_PREFIX "music/"
+
+char * music_names[NUM_MUSICS] = {
+  MUSIC_PREFIX "ph1lipina_sunris3.ogg",
+  MUSIC_PREFIX "bull_fight.ogg",
+  MUSIC_PREFIX "ethereal_jaunt.ogg",
+  MUSIC_PREFIX "popstar_song2.ogg"
+};
+
+/* Sound data: */
+
+enum {
+  SND_MOVE,
+  SND_SELECT,
+  SND_BREAK,
+  SND_POP,
+  SND_BONUS,
+  SND_MISSED1,
+  NUM_SOUNDS
+};
+
+#define SND_PREFIX DATA_PREFIX "sounds/"
+
+char * sound_names[NUM_SOUNDS] = {
+  SND_PREFIX "move.wav",
+  SND_PREFIX "select.wav",
+  SND_PREFIX "line_break.wav",
+  SND_PREFIX "pop.wav",
+  SND_PREFIX "bonus.wav",
+  SND_PREFIX "missed1.wav"
 };
 
 /* Star type: */
@@ -75,6 +166,12 @@ typedef struct pop_ {
   int color;
 } pop_type;
 
+typedef struct brokenline_ {
+  int life;
+  int x1, y1, x2, y2;
+  int x1m, y1m, x2m, y2m;
+} brokenline_type;
+
 typedef struct bonus_ {
   int life;
   int x, y;
@@ -87,15 +184,19 @@ SDL_Surface * screen;
 SDL_Surface * images[NUM_IMAGES];
 int star_width, star_height;
 int use_sound;
-
+Mix_Chunk * sounds[NUM_SOUNDS];
+Mix_Music * musics[NUM_MUSICS];
 star_type stars[MAX_STARS];
 pop_type pops[MAX_STARS];
 bonus_type bonuses[MAX_STARS];
+brokenline_type brokenlines[MAX_BROKENLINES];
 int stars_selected[MAX_STARS];
 int num_stars_selected;
 int cursor_star, cursor_spin, blink;
 int level;
+int advance_level;
 int score;
+int current_game_music, current_game_bkgd;
 
 
 /* Local function prototypes: */
@@ -111,13 +212,17 @@ void add_bonus(int x, int y);
 int game(void);
 void pick_star(int want_angle);
 int myrand(int max);
-void draw_line(int x1, int y1, int x2, int y2);
-void draw_line_piece(int x, int y);
+void draw_line(int x1, int y1, int x2, int y2, Uint8 r, Uint8 g, Uint8 b);
+void draw_line_piece(int x, int y, Uint32 rgb);
 #define myabs(x) (x < 0 ? -x : x)
 #define mymax(a, b) (a > b ? a : b)
 int intersect(int ax1, int ay1, int ax2, int ay2,
               int bx1, int by1, int bx2, int by2);
 int inside(int x, int y);
+int kill_intersections(void);
+void add_line_debris(int x1, int y1, int x2, int y2);
+void add_brokenline(int x1, int y1, int x2, int y2);
+void select_star(void);
 
 
 /* --- MAIN! --- */
@@ -163,6 +268,9 @@ int title(void)
   SDL_BlitSurface(images[IMG_TITLE], NULL, screen, NULL);
   SDL_Flip(screen);
 
+  if (use_sound)
+    Mix_PlayMusic(musics[MUSIC_TITLE], -1);
+
   quit = 0;
   done = 0;
 
@@ -184,6 +292,9 @@ int title(void)
   }
   while (!done);
 
+  if (use_sound)
+    Mix_HaltMusic();
+
   return(quit);
 }
 
@@ -193,13 +304,10 @@ int title(void)
 int game(void)
 {
   int quit, done;
-  int i, j, k;
-  int x1, y1, x2, y2;
-  int u1, v1, u2, v2;
+  int i;
   SDL_Event event;
   int img;
   int num_stars_left;
-  int advance_level;
   Uint32 timenow, timethen;
   SDLKey key;
   SDL_Rect src, dest;
@@ -240,81 +348,29 @@ int game(void)
 	  pick_star(-90);
 	else if ((key == SDLK_SPACE || key == SDLK_RETURN) &&
 		 advance_level == 0)
-	{
-	  /* Space/Enter selects current star: */
-
-	  if (stars[cursor_star].selected == 0)
-	  {
-	    /* Selecting a new star... */
-		  
-	    stars_selected[num_stars_selected] = cursor_star;
-	    num_stars_selected++;
-	    stars[cursor_star].selected = 1;
-	  }
-	  else if (cursor_star == stars_selected[0] &&
-		   num_stars_selected >= 3)
-	  {
-	    /* If we select the first star again, and make a polygon! */
-
-            /* Remove any stars within, for bonus! */
-
-            for (i = 0; i < MAX_STARS; i++)
-	    {
-	      if (stars[i].alive == 1 && stars[i].selected == 0 &&
-		  inside(stars[i].x, stars[i].y))
-	      {
-	        stars[i].alive = 0;
-	        stars[i].selected = 0;
-
-		add_bonus(stars[i].x >> 4, stars[i].y >> 4);
-	        add_pop(stars[i].x >> 4, stars[i].y >> 4,
-			stars[i].xm >> 4, stars[i].ym >> 4,
-			stars[i].color);
-	      }
-	    }
-
-            /* Remove the stars that formed the polygon: */
-		  
-	    for (i = 0; i < num_stars_selected; i++)
-	    {
-	      stars[stars_selected[i]].alive = 0;
-	      stars[stars_selected[i]].selected = 0;
-
-	      add_pop(stars[stars_selected[i]].x >> 4,
-		      stars[stars_selected[i]].y >> 4,
-	              stars[stars_selected[i]].xm >> 4,
-		      stars[stars_selected[i]].ym >> 4,
-		      stars[stars_selected[i]].color);
-
-	      stars_selected[i] = -1;
-	    }
-	    num_stars_selected = 0;
-
-
-	    /* Try to select another floating star: */
-	    
-	    cursor_star = -1;
-	    for (i = 0; i < MAX_STARS && cursor_star == -1; i++)
-	    {
-	      if (stars[i].alive)
-		cursor_star = i;
-	    }
-
-
-	    /* No more to select?  Advance to next level! */
-	    
-	    if (cursor_star == -1)
-	    {
-	      advance_level = LEVEL_TEXT_TIME;
-	    }
-	  }
-	}
+          select_star();
 	else if (key == SDLK_ESCAPE)
 	{
 	  /* Escape aborts & returns to title: */
 		
 	  done = 1;
 	}
+      }
+      else if (event.type == SDL_MOUSEBUTTONDOWN)
+      {
+        for (i = 0; i < MAX_STARS; i++)
+        {
+          if (stars[i].alive &&
+              (stars[i].x >> 4) >= event.button.x - (star_width >> 1) &&
+              (stars[i].y >> 4) >= event.button.y - (star_height >> 1) &&
+              (stars[i].x >> 4) < event.button.x + (star_width >> 1) &&
+              (stars[i].y >> 4) < event.button.y + (star_height >> 1))
+          {
+            cursor_star = i;
+          }
+        }
+
+        select_star();
       }
     }
     
@@ -382,6 +438,9 @@ int game(void)
     if (num_stars_left < 3 && advance_level == 0)
     {
       advance_level = LEVEL_TEXT_TIME;
+   
+      if (use_sound)
+        Mix_PlayChannel(-1, sounds[SND_MISSED1], 0);
     }
     
     
@@ -404,6 +463,21 @@ int game(void)
     }
 
 
+    /* Move broken line debris: */
+
+    for (i = 0; i < MAX_BROKENLINES; i++)
+    {
+      if (brokenlines[i].life > 0)
+      {
+        brokenlines[i].life--;
+        brokenlines[i].x1 += brokenlines[i].x1m;
+        brokenlines[i].y1 += brokenlines[i].y1m;
+        brokenlines[i].x2 += brokenlines[i].x2m;
+        brokenlines[i].y2 += brokenlines[i].y2m;
+      }
+    }
+
+
 
     /* Advance to next level, after end-of-level counter is done: */
 
@@ -419,47 +493,7 @@ int game(void)
     }
 
 
-    /* Check for any line intersections, and kill those lines: */
-
-    for (i = 0; i < num_stars_selected - 1; i++)
-    {
-      x1 = stars[stars_selected[i]].x;
-      y1 = stars[stars_selected[i]].y;
-      x2 = stars[stars_selected[i + 1]].x;
-      y2 = stars[stars_selected[i + 1]].y;
-
-      for (j = 0; j < num_stars_selected - 1; j++)
-      {
-	if (j != i)
-	{
-	  u1 = stars[stars_selected[j]].x;
-	  v1 = stars[stars_selected[j]].y;
-	  u2 = stars[stars_selected[j + 1]].x;
-	  v2 = stars[stars_selected[j + 1]].y;
-	
-          if (intersect(x1, y1, x2, y2, u1, v1, u2, v2))
-          {
-	    /* Unselect the stars that caused an intersection: */
-
-	    stars[stars_selected[j]].selected = 0;
-	    stars[stars_selected[j + 1]].selected = 0;
-
-
-	    /* And remove them from the selection list: */
-
-	    for (k = j; k < num_stars_selected - 2; k++)
-	      stars_selected[k] = stars_selected[k + 2];
-
-	    num_stars_selected = num_stars_selected - 2;
-
-
-	    /* Advance in the loop, too: */
-
-	    j = j + 2;
-	  }
-	}
-      }
-    }
+    kill_intersections();
 
 
     /* Keep animating spinning cursor, and flashing blinking objects... */
@@ -472,7 +506,7 @@ int game(void)
 
     /* Clear the screen (redraw background) */
     
-    SDL_BlitSurface(images[IMG_BKGD], NULL, screen, NULL);
+    SDL_BlitSurface(images[current_game_bkgd], NULL, screen, NULL);
 
 
     /* Draw any lines between connected stars: */
@@ -480,21 +514,23 @@ int game(void)
     for (i = 0; i < num_stars_selected - 1; i++)
     {
       draw_line(stars[stars_selected[i]].x, stars[stars_selected[i]].y,
-		stars[stars_selected[i + 1]].x, stars[stars_selected[i + 1]].y);
+		stars[stars_selected[i + 1]].x, stars[stars_selected[i + 1]].y,
+                255, 255, 255);
     }
 
 
     /* Draw a flashing line between the star under the cursor, and
        the last selected star: */
 
-    if (blink &&
+    if (/* blink && */
 	num_stars_selected > 0 &&
         cursor_star != stars_selected[num_stars_selected - 1])
     {
       draw_line(stars[stars_selected[num_stars_selected - 1]].x,
 		stars[stars_selected[num_stars_selected - 1]].y,
 		stars[cursor_star].x,
-		stars[cursor_star].y);
+		stars[cursor_star].y,
+                (255 * blink), (255 * blink), (255 * blink));
     }
 
 
@@ -597,6 +633,19 @@ int game(void)
     }
 
 
+    /* Draw broken line debris: */
+
+    for (i = 0; i < MAX_BROKENLINES; i++)
+    {
+      if (brokenlines[i].life > 0)
+      {
+        draw_line(brokenlines[i].x1, brokenlines[i].y1,
+                  brokenlines[i].x2, brokenlines[i].y2,
+                  255, myrand(256), 0);
+      }
+    }
+
+
     /* Show end-of-level notice: */
 
     if (advance_level > 0)
@@ -626,16 +675,120 @@ int game(void)
   }
   while (!done);
   
+  if (use_sound)
+    Mix_HaltMusic();
+
   return(quit);
 }
 
 
+/* Select the star at the cursor: */
+
+void select_star(void)
+{
+  int i;
+  int got_bonus;
+
+
+  /* Space/Enter selects current star: */
+
+  if (stars[cursor_star].selected == 0)
+  {
+    /* Selecting a new star... */
+  
+    stars_selected[num_stars_selected] = cursor_star;
+    num_stars_selected++;
+    stars[cursor_star].selected = 1;
+
+    if (use_sound)
+      Mix_PlayChannel(-1, sounds[SND_SELECT], 0);
+  }
+  else if (cursor_star == stars_selected[0] &&
+	   num_stars_selected >= 3)
+  {
+    /* If we select the first star again, and make a polygon! */
+
+    stars[cursor_star].selected = 1;
+
+    if (kill_intersections() == 0)
+    {
+      /* Remove any stars within, for bonus! */
+
+      got_bonus = 0;
+
+      for (i = 0; i < MAX_STARS; i++)
+      {
+	if (stars[i].alive == 1 && stars[i].selected == 0 &&
+	    inside(stars[i].x, stars[i].y))
+	{
+	  stars[i].alive = 0;
+	  stars[i].selected = 0;
+
+	  add_bonus(stars[i].x >> 4, stars[i].y >> 4);
+	  add_pop(stars[i].x >> 4, stars[i].y >> 4,
+		  stars[i].xm >> 4, stars[i].ym >> 4,
+		  stars[i].color);
+
+	  got_bonus = 1;
+	}
+      }
+
+      /* Remove the stars that formed the polygon: */
+	  
+      for (i = 0; i < num_stars_selected; i++)
+      {
+	stars[stars_selected[i]].alive = 0;
+	stars[stars_selected[i]].selected = 0;
+
+	add_pop(stars[stars_selected[i]].x >> 4,
+		stars[stars_selected[i]].y >> 4,
+		stars[stars_selected[i]].xm >> 4,
+		stars[stars_selected[i]].ym >> 4,
+		stars[stars_selected[i]].color);
+
+	stars_selected[i] = -1;
+      }
+      num_stars_selected = 0;
+
+
+      /* Play sound: */
+
+      if (use_sound)
+      {
+        Mix_PlayChannel(-1, sounds[SND_POP], 0);
+
+        if (got_bonus)
+          Mix_PlayChannel(-1, sounds[SND_BONUS], 0);
+      }
+    
+
+      /* Try to select another floating star: */
+    
+      cursor_star = -1;
+      for (i = 0; i < MAX_STARS && cursor_star == -1; i++)
+      {
+	if (stars[i].alive)
+	  cursor_star = i;
+      }
+
+
+      /* No more to select?  Advance to next level! */
+    
+      if (cursor_star == -1)
+	advance_level = LEVEL_TEXT_TIME;
+    }
+  }
+}
+
 /* Draw a line between two x/y positions (in "<< 4" fixed point space!) */
 
-void draw_line(int x1, int y1, int x2, int y2)
+void draw_line(int x1, int y1, int x2, int y2, Uint8 r, Uint8 g, Uint8 b)
 {
   int dx, dy, y;
-  float m, b;
+  Uint32 rgb;
+  float m, bi; /* FIXME: Literally... use fixed point math ;^) */
+
+  rgb = SDL_MapRGB(screen->format, r, g, b);
 
   x1 >>= 4;
   y1 >>= 4;
@@ -648,7 +801,7 @@ void draw_line(int x1, int y1, int x2, int y2)
   if (dx != 0)
   {
     m = ((float) dy) / ((float) dx);
-    b = y1 - m * x1;;
+    bi = y1 - m * x1;;
 
     if (x2 >= x1)
       dx = 1;
@@ -657,8 +810,8 @@ void draw_line(int x1, int y1, int x2, int y2)
 
     while (x1 != x2)
     {
-      y1 = m * x1 + b;
-      y2 = m * (x1 + dx) + b;
+      y1 = m * x1 + bi;
+      y2 = m * (x1 + dx) + bi;
 
       if (y1 > y2)
       {
@@ -668,7 +821,7 @@ void draw_line(int x1, int y1, int x2, int y2)
       }
 
       for (y = y1; y <= y2; y++)
-        draw_line_piece(x1, y);
+        draw_line_piece(x1, y, rgb);
 
       x1 = x1 + dx;
     }
@@ -683,14 +836,14 @@ void draw_line(int x1, int y1, int x2, int y2)
     }
 
     for (y = y1; y <= y2; y++)
-      draw_line_piece(x1, y);
+      draw_line_piece(x1, y, rgb);
   }
 }
 
 
 /* Draw a piece of a line: */
 
-void draw_line_piece(int x, int y)
+void draw_line_piece(int x, int y, Uint32 rgb)
 {
   SDL_Rect rect;
 
@@ -699,9 +852,7 @@ void draw_line_piece(int x, int y)
   rect.w = 2;
   rect.h = 2;
 
-  /* FIXME: Something cooler? */
-
-  SDL_FillRect(screen, &rect, SDL_MapRGB(screen->format, 255, 255, 255));
+  SDL_FillRect(screen, &rect, rgb);
 }
 
 
@@ -762,7 +913,12 @@ void pick_star(int want_angle)
   /* If we found a close one, select it! */
 
   if (next_star != -1)
+  {
     cursor_star = next_star;
+
+    if (use_sound)
+      Mix_PlayChannel(-1, sounds[SND_MOVE], 0);
+  }
 }
 
 
@@ -772,6 +928,8 @@ void init_game(void)
 {
   level = 1;
   score = 0;
+  current_game_music = -1;
+  current_game_bkgd = -1;
 }
 
 
@@ -779,7 +937,9 @@ void init_game(void)
 
 void init_level(void)
 {
-  int i;
+  int i, y;
+  int level_music, level_bkgd;
+  SDL_Rect rect;
 
 
   /* Clear out all stars, pops, bonuses and the star selection: */
@@ -795,6 +955,12 @@ void init_level(void)
   num_stars_selected = 0;
 
 
+  /* Clear out broken line debris: */
+
+  for (i = 0; i < MAX_BROKENLINES; i++)
+    brokenlines[i].life = 0;
+
+
   /* Select the first star: */
 
   cursor_star = 0;
@@ -805,6 +971,76 @@ void init_level(void)
   for (i = 0; i < (level * 2) + 1 && i < MAX_STARS; i++)
   {
     add_star();
+  }
+
+
+  /* Play appropriate music for this level: */
+
+  if (use_sound)
+  {
+    level_music = MUSIC_GAME1 + ((level - 1) / 4); /* FIXME */
+    if (level_music >= MUSIC_GAME1 + NUM_GAME_MUSICS)
+      level_music = MUSIC_GAME1 + NUM_GAME_MUSICS - 1;
+
+    if (level_music != current_game_music)
+    {
+      Mix_HaltMusic();
+      Mix_PlayMusic(musics[level_music], -1);
+      current_game_music = level_music;
+    }
+  }
+
+
+  /* Pick appropriate background image for this level: */
+
+  level_bkgd = IMG_BKGD1 + ((level - 1) / 4); /* FIXME */
+  if (level_bkgd >= IMG_BKGD1 + NUM_BKGD_IMGS)
+    level_bkgd = IMG_BKGD1 + NUM_BKGD_IMGS - 1;
+
+  if (level_bkgd != current_game_bkgd)
+  {
+    /* Transition effect! */
+
+    /* (Erase to black) */
+
+    for (y = 0; y < TRANSITION_THICKNESS; y++)
+    {
+      for (i = y; i < screen->h; i = i + TRANSITION_THICKNESS)
+      {
+        rect.x = 0;
+        rect.y = i;
+        rect.w = screen->w;
+        rect.h = 1;
+
+        SDL_FillRect(screen, &rect, SDL_MapRGB(screen->format, 0, 0, 0));
+      }
+
+      SDL_Flip(screen);
+
+      SDL_Delay(1000 / FPS);
+    }
+
+
+    /* (Bring in new level background) */
+
+    for (y = 0; y < TRANSITION_THICKNESS; y++)
+    {
+      for (i = y; i < screen->h; i = i + TRANSITION_THICKNESS)
+      {
+        rect.x = 0;
+        rect.y = i;
+        rect.w = screen->w;
+        rect.h = 1;
+
+        SDL_BlitSurface(images[level_bkgd], &rect, screen, &rect);
+      }
+
+      SDL_Flip(screen);
+
+      SDL_Delay(1000 / FPS);
+    }
+
+    current_game_bkgd = level_bkgd;
   }
 }
 
@@ -1050,10 +1286,26 @@ int setup(int argc, char * argv[])
     star_height = images[IMG_STARS]->h / 8;
   }
 
+  
+  /* Load all sounds: */
+  
+  for (i = 0; i < NUM_SOUNDS && !err; i++)
+  {
+    sounds[i] = Mix_LoadWAV(sound_names[i]);
+  }
+
+
+  /* Load all musics: */
+  
+  for (i = 0; i < NUM_MUSICS && !err; i++)
+  {
+    musics[i] = Mix_LoadMUS(music_names[i]);
+  }
+
 
   /* Seed the random number generator: */
   
-  srand(time(NULL));
+  srand(SDL_GetTicks()); // was time(NULL)
 
   return(err);
 }
@@ -1074,6 +1326,30 @@ void setdown(void)
     {
       SDL_FreeSurface(images[i]);
       images[i] = NULL;
+    }
+  }
+
+
+  /* Free all music: */
+
+  if (use_sound)
+  {
+    for (i = 0; i < NUM_SOUNDS; i++)
+    {
+      if (sounds[i] != NULL)
+      {
+        Mix_FreeChunk(sounds[i]);
+        sounds[i] = NULL;
+      }
+    }
+
+    for (i = 0; i < NUM_MUSICS; i++)
+    {
+      if (musics[i] != NULL)
+      {
+        Mix_FreeMusic(musics[i]);
+        musics[i] = NULL;
+      }
     }
   }
 
@@ -1153,5 +1429,125 @@ int inside(int x, int y)
   }
 
   return(c);
+}
+
+/* Check for any line intersections, and kill those lines: */
+
+int kill_intersections(void)
+{
+  int i, j, k;
+  int x1, y1, x2, y2;
+  int u1, v1, u2, v2;
+  int killed_any;
+
+  killed_any = 0;
+
+  for (i = 0; i < num_stars_selected - 1; i++)
+  {
+    x1 = stars[stars_selected[i]].x;
+    y1 = stars[stars_selected[i]].y;
+    x2 = stars[stars_selected[i + 1]].x;
+    y2 = stars[stars_selected[i + 1]].y;
+
+    for (j = 0; j < num_stars_selected - 1; j++)
+    {
+      if (j != i)
+      {
+        u1 = stars[stars_selected[j]].x;
+        v1 = stars[stars_selected[j]].y;
+        u2 = stars[stars_selected[j + 1]].x;
+        v2 = stars[stars_selected[j + 1]].y;
+      
+        if (intersect(x1, y1, x2, y2, u1, v1, u2, v2))
+        {
+          /* Unselect the stars that caused an intersection: */
+
+          stars[stars_selected[j]].selected = 0;
+          stars[stars_selected[j + 1]].selected = 0;
+
+          killed_any = 1;
+
+
+          /* And remove them from the selection list: */
+
+          for (k = j; k < num_stars_selected - 2; k++)
+            stars_selected[k] = stars_selected[k + 2];
+
+          num_stars_selected = num_stars_selected - 2;
+
+
+          /* Advance in the loop, too: */
+
+          j = j + 2;
+
+
+          /* Break the line */
+
+          add_line_debris(x1, y1, x2, y2);
+          add_line_debris(u1, v1, u2, v2);
+        }
+      }
+    }
+  }
+
+  if (use_sound)
+    if (killed_any)
+      Mix_PlayChannel(-1, sounds[SND_BREAK], 0);
+
+  return(killed_any);
+}
+
+
+/* Break a line into pieces when they intersect: */
+
+void add_line_debris(int x1, int y1, int x2, int y2)
+{
+  int i, n;
+
+  n = myrand(6) + 4;
+
+  for (i = 0; i < n; i++)
+  {
+    if (myrand(10) > 2)
+    {
+      add_brokenline((((x2 - x1) * i) / n) + x1,
+                     (((y2 - y1) * i) / n) + y1,
+                     (((x2 - x1) * (i + 1)) / n) + x1,
+                     (((y2 - y1) * (i + 1)) / n) + y1);
+    }
+  }
+}
+
+
+/* Add individual broken line pieces: */
+
+void add_brokenline(int x1, int y1, int x2, int y2)
+{
+  int i, found;
+
+  found = -1;
+
+  for (i = 0; i < MAX_BROKENLINES && found == -1; i++)
+  {
+    if (brokenlines[i].life == 0)
+      found = i;
+  }
+
+  if (found == -1)
+    found = myrand(MAX_BROKENLINES);
+
+  brokenlines[found].life = BROKENLINE_LIFE;
+
+  brokenlines[found].x1 = x1;
+  brokenlines[found].y1 = y1;
+
+  brokenlines[found].x1m = myrand(BROKENLINE_SPEED_X2) - BROKENLINE_SPEED;
+  brokenlines[found].y1m = myrand(BROKENLINE_SPEED_X2) - BROKENLINE_SPEED;
+
+  brokenlines[found].x2 = x2;
+  brokenlines[found].y2 = y2;
+
+  brokenlines[found].x2m = myrand(BROKENLINE_SPEED_X2) - BROKENLINE_SPEED;
+  brokenlines[found].y2m = myrand(BROKENLINE_SPEED_X2) - BROKENLINE_SPEED;
 }
 

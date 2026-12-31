@@ -6,8 +6,12 @@
 #
 # June 27, 2006 - June 28, 2006
 
-PREFIX=./
-CFLAGS=-Wall -O2 `sdl-config --cflags` -DDATA_PREFIX=\"$(PREFIX)data/\"
+PREFIX=/usr/local/
+
+DATA_PREFIX=$(PREFIX)share/popstar/
+DOC_PREFIX=$(PREFIX)share/doc/popstar/
+
+CFLAGS=-Wall -O2 `sdl-config --cflags` -DDATA_PREFIX=\"$(DATA_PREFIX)\"
 LIBS=`sdl-config --libs` -lSDL_image -lSDL_mixer -lm
 
 all:	popstar
@@ -16,6 +20,23 @@ all:	popstar
 clean:
 	-rm popstar
 	-rm *.o
+
+install:
+	@echo Installing executable
+	cp popstar $(PREFIX)bin/
+	chmod a=rx,g=rx,u=rwx $(PREFIX)bin/popstar
+	@echo Installing data files
+	install -d $(DATA_PREFIX)
+	cp -R data/* $(DATA_PREFIX)
+	chmod a=rX,g=rX,u=rwX $(DATA_PREFIX)
+	@echo Installing documentation
+	install -d $(DOC_PREFIX)
+	cp -R docs/* $(DOC_PREFIX)
+	chmod a=rX,g=rX,u=rwX $(DOC_PREFIX)
+
+uninstall:
+	-rm $(PREFIX)bin/popstar
+	-rm -r $(DATA_PREFIX)
 
 popstar:	popstar.o
 	$(CC) $(CFLAGS) popstar.o -o popstar $(LIBS)
