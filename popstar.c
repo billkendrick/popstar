@@ -7,7 +7,7 @@
   bill@newbreedsoftware.com
   http://www.newbreedsoftware.com/
 
-  June 27, 2006 - June 28, 2006
+  June 27, 2006 - June 29, 2006
 */
 
 #include <stdio.h>
@@ -21,11 +21,13 @@
 
 #define WIDTH 640
 #define HEIGHT 480
-#define FPS 30
+#define FPS 20
 #define MAX_STARS 16
 #define POP_TIME 2 * FPS
 #define LEVEL_TEXT_TIME 5 * FPS
 
+#define MAX_X_SPEED (star_width >> 2)
+#define MAX_Y_SPEED (star_height >> 2)
 
 /* Image data: */
 
@@ -107,7 +109,7 @@ void add_star(void);
 void add_pop(int x, int y, int xm, int ym, int color);
 void add_bonus(int x, int y);
 int game(void);
-void pick_star(int xm, int ym);
+void pick_star(int want_angle);
 int myrand(int max);
 void draw_line(int x1, int y1, int x2, int y2);
 void draw_line_piece(int x, int y);
@@ -229,14 +231,15 @@ int game(void)
 	/* Up/Down/Left/Right moves cursor: */
 	
 	if (key == SDLK_LEFT)
-	  pick_star(-1, 0);
+	  pick_star(0);
 	else if (key == SDLK_RIGHT)
-	  pick_star(1, 0);
+	  pick_star(180);
 	else if (key == SDLK_UP)
-	  pick_star(0, -1);
+	  pick_star(90);
 	else if (key == SDLK_DOWN)
-	  pick_star(0, 1);
-	else if (key == SDLK_SPACE || key == SDLK_RETURN)
+	  pick_star(-90);
+	else if ((key == SDLK_SPACE || key == SDLK_RETURN) &&
+		 advance_level == 0)
 	{
 	  /* Space/Enter selects current star: */
 
@@ -704,11 +707,14 @@ void draw_line_piece(int x, int y)
 
 /* Select the nearest star in the direction the user pointed w/ arrow keys: */
 
-void pick_star(int xm, int ym)
+#define PI 3.1415926
+
+void pick_star(int want_angle)
 {
   int i, next_star;
   int x1, y1, x2, y2;
   int dist, best_dist;
+  int this_angle, angle_diff;
 
   next_star = -1;
   best_dist = INT_MAX;
@@ -717,7 +723,9 @@ void pick_star(int xm, int ym)
   {
     /* Check all live stars (not already selected by the cursor) */
 	  
-    if (stars[i].alive && i != cursor_star)
+    if (stars[i].alive && i != cursor_star &&
+	(stars[i].selected == 0 ||
+	 (num_stars_selected >= 3 && stars_selected[0] == i)))
     {
       /* If it's in the right direction... */
 
@@ -726,13 +734,16 @@ void pick_star(int xm, int ym)
       x2 = stars[cursor_star].x;
       y2 = stars[cursor_star].y;
       
-      if ((xm == -1 && x1 < x2) ||
-	  (xm == 1  && x1 > x2) ||
-	  (ym == -1 && y1 < y2) ||
-	  (ym == 1  && y1 > y2))
+      this_angle = atan2(y2 - y1, x2 - x1) * 180 / PI;
+
+      angle_diff = (this_angle - want_angle);
+      if (angle_diff < 0)
+	angle_diff += 360;
+
+      if (angle_diff >= (360 - 45) || angle_diff <= 45)
       {
 	/* Determine its distance (in "<< 4" fixed-point space): */
-	  
+	
 	dist = sqrt(((x1 - x2) * (x1 - x2)) + ((y1 - y2) * (y1 - y2)));
 
 
@@ -831,7 +842,7 @@ void add_star(void)
       speedx = (myrand(level * 7) - (level * 3)) << 2;
       speedy = (myrand(level * 7) - (level * 3)) << 2;
     }
-    while (speedx > (star_width / 2) << 4 || speedy > (star_height / 2) << 4);
+    while (speedx > MAX_X_SPEED << 4 || speedy > MAX_Y_SPEED << 4);
 
 
     /* Pick a random side for the star to appear on: */
